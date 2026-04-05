@@ -26,6 +26,23 @@ class TestWorkerPool(RQTestCase):
             set(pool.queues), {Queue('default', connection=self.connection), Queue('foo', connection=self.connection)}
         )
 
+    def test_queue_groups(self):
+        pool = WorkerPool(
+            ['default'],
+            connection=self.connection,
+            queue_groups=[(['short', 'default'], 2), (['long', 'default'], 1)],
+        )
+
+        self.assertEqual(pool.queue_groups, [(['short', 'default'], 2), (['long', 'default'], 1)])
+        self.assertEqual(
+            set(pool.queues),
+            {
+                Queue('short', connection=self.connection),
+                Queue('default', connection=self.connection),
+                Queue('long', connection=self.connection),
+            },
+        )
+
     # def test_spawn_workers(self):
     #     """Test spawning workers"""
     #     pool = WorkerPool(['default', 'foo'], connection=self.connection, num_workers=2)
@@ -137,3 +154,20 @@ class TestWorkerPool(RQTestCase):
         pool.start(burst=True)
         # Worker should have processed the job
         self.assertEqual(job.get_status(refresh=True), JobStatus.FINISHED)
+
+    def test_worker_pool_multiple_queue_groups_process_jobs(self):
+        foo = Queue('foo', connection=self.connection)
+        bar = Queue('bar', connection=self.connection)
+        foo_job = foo.enqueue(say_hello)
+        bar_job = bar.enqueue(say_hello)
+
+        pool = WorkerPool(
+            ['default'],
+            connection=self.connection,
+            queue_groups=[(['foo'], 1), (['bar'], 1)],
+            worker_class=SimpleWorker,
+        )
+        pool.start(burst=True)
+
+        self.assertEqual(foo_job.get_status(refresh=True), JobStatus.FINISHED)
+        self.assertEqual(bar_job.get_status(refresh=True), JobStatus.FINISHED)

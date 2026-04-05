@@ -555,12 +555,14 @@ Usage:
 
 ```shell
 rq worker-pool high default low -n 3
+rq worker-pool --queue short,default:5 --queue long,default:3
 ```
 
 Options:
 * `-u` or `--url <Redis connection URL>`: as defined in [redis-py's docs](https://redis.readthedocs.io/en/stable/connections.html#redis.Redis.from_url).
 * `-w` or `--worker-class <path.to.Worker>`: defaults to `rq.worker.Worker`. `rq.worker.SimpleWorker` is also an option.
 * `-n` or `--num-workers <number of worker>`: defaults to 2.
+* `--queue <queue names[:num-workers]>`: starts one worker group for a comma-separated queue list. Repeat `--queue` to run multiple queue groups under one parent process.
 * `-b` or `--burst`: run workers in burst mode (stops after all jobs in queue have been processed).
 * `-l` or `--logging-level <level>`: defaults to `INFO`. `DEBUG`, `WARNING`, `ERROR` and `CRITICAL` are supported.
 * `-S` or `--serializer <path.to.Serializer>`: defaults to `rq.serializers.DefaultSerializer`. `rq.serializers.JSONSerializer` is also included.

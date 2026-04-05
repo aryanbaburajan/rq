@@ -32,6 +32,12 @@ class WorkerData(NamedTuple):
     name: str
     pid: int
     process: Process
+    pool_index: int
+
+
+class QueueGroup(NamedTuple):
+    queue_names: list[str]
+    num_workers: int
 
 
 class WorkerPool:
@@ -45,6 +51,7 @@ class WorkerPool:
         queues: Iterable[Union[str, Queue]],
         connection: Redis,
         num_workers: int = 1,
+        queue_groups: Iterable[QueueGroup | tuple[Iterable[str | Queue], int]] | None = None,
         worker_class: type[BaseWorker] = Worker,
         serializer: 'Serializer' = DefaultSerializer,
         job_class: type[Job] = Job,
@@ -57,7 +64,8 @@ class WorkerPool:
         setup_loghandlers('INFO', DEFAULT_LOGGING_DATE_FORMAT, DEFAULT_LOGGING_FORMAT, name=__name__)
         self.log: logging.Logger = logging.getLogger(__name__)
         # self.log: logging.Logger = logger
-        self._queue_names: list[str] = parse_names(queues)
+        self._queue_groups = self._parse_queue_groups(queues, num_workers, queue_groups)
+        self._queue_names: list[str] = list(dict.fromkeys(name for group in self._queue_groups for name in group.queue_names))
         self.connection = connection
         self.name: str = uuid4().hex
         self._burst: bool = True
@@ -72,10 +80,35 @@ class WorkerPool:
         self.worker_dict: dict[str, WorkerData] = {}
         self._connection_class, self._pool_class, self._pool_kwargs = parse_connection(connection)
 
+    @staticmethod
+    def _parse_queue_groups(
+        queues: Iterable[str | Queue],
+        num_workers: int,
+        queue_groups: Iterable[QueueGroup | tuple[Iterable[str | Queue], int]] | None,
+    ) -> list[QueueGroup]:
+        if queue_groups is None:
+            return [QueueGroup(parse_names(queues), num_workers)]
+
+        parsed_groups: list[QueueGroup] = []
+        for queue_group in queue_groups:
+            if isinstance(queue_group, QueueGroup):
+                parsed_groups.append(queue_group)
+                continue
+
+            group_queues, group_num_workers = queue_group
+            parsed_groups.append(QueueGroup(parse_names(group_queues), group_num_workers))
+
+        return parsed_groups
+
     @property
     def queues(self) -> list[Queue]:
         """Returns a list of Queue objects"""
         return [self.queue_class(name, connection=self.connection) for name in self._queue_names]
+
+    @property
+    def queue_groups(self) -> list[QueueGroup]:
+        """Returns the configured queue groups."""
+        return list(self._queue_groups)
 
     @property
     def number_of_active_workers(self) -> int:
@@ -144,14 +177,20 @@ class WorkerPool:
         # If we have less number of workers than num_workers,
         # respawn the difference
         if respawn and self.status != self.Status.STOPPED:
-            delta = self.num_workers - len(self.worker_dict)
-            if delta:
-                for i in range(delta):
-                    self.start_worker(burst=self._burst, _sleep=self._sleep)
+            active_workers_by_pool = {index: 0 for index in range(len(self._queue_groups))}
+            for worker_data in self.worker_dict.values():
+                active_workers_by_pool[worker_data.pool_index] += 1
+
+            for pool_index, queue_group in enumerate(self._queue_groups):
+                delta = queue_group.num_workers - active_workers_by_pool[pool_index]
+                if delta:
+                    for i in range(delta):
+                        self.start_worker(pool_index=pool_index, burst=self._burst, _sleep=self._sleep)
 
     def get_worker_process(
         self,
         name: str,
+        queue_names: Iterable[str],
         burst: bool,
         _sleep: float = 0,
         logging_level: str = 'INFO',
@@ -159,13 +198,14 @@ class WorkerPool:
         """Returns the worker process"""
         return Process(
             target=run_worker,
-            args=(name, self._queue_names, self._connection_class, self._pool_class, self._pool_kwargs),
+            args=(name, queue_names, self._connection_class, self._pool_class, self._pool_kwargs),
             kwargs={
                 '_sleep': _sleep,
                 'burst': burst,
                 'logging_level': logging_level,
                 'worker_class': self.worker_class,
                 'job_class': self.job_class,
+                'queue_class': self.queue_class,
                 'serializer': self.serializer,
             },
             name=f'Worker {name} (WorkerPool {self.name})',
@@ -174,6 +214,7 @@ class WorkerPool:
     def start_worker(
         self,
         count: Optional[int] = None,
+        pool_index: int = 0,
         burst: bool = True,
         _sleep: float = 0,
         logging_level: str = 'INFO',
@@ -183,9 +224,16 @@ class WorkerPool:
         * sleep: waits for X seconds before creating worker, for testing purposes
         """
         name = uuid4().hex
-        process = self.get_worker_process(name, burst=burst, _sleep=_sleep, logging_level=logging_level)
+        queue_group = self._queue_groups[pool_index]
+        process = self.get_worker_process(
+            name,
+            queue_group.queue_names,
+            burst=burst,
+            _sleep=_sleep,
+            logging_level=logging_level,
+        )
         process.start()
-        worker_data = WorkerData(name=name, pid=process.pid, process=process)  # type: ignore
+        worker_data = WorkerData(name=name, pid=process.pid, process=process, pool_index=pool_index)  # type: ignore
         self.worker_dict[name] = worker_data
         self.log.debug('Spawned worker: %s with PID %d', name, process.pid)
 
@@ -194,9 +242,10 @@ class WorkerPool:
         Run the workers
         * sleep: waits for X seconds before creating worker, only for testing purposes
         """
-        self.log.debug(f'Spawning {self.num_workers} workers')
-        for i in range(self.num_workers):
-            self.start_worker(i + 1, burst=burst, _sleep=_sleep, logging_level=logging_level)
+        self.log.debug('Spawning %s workers', sum(queue_group.num_workers for queue_group in self._queue_groups))
+        for pool_index, queue_group in enumerate(self._queue_groups):
+            for i in range(queue_group.num_workers):
+                self.start_worker(i + 1, pool_index=pool_index, burst=burst, _sleep=_sleep, logging_level=logging_level)
 
     def stop_worker(self, worker_data: WorkerData, sig=signal.SIGINT):
         """

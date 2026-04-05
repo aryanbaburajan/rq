@@ -809,6 +809,55 @@ class WorkerPoolCLITestCase(CLITestCase):
         result = runner.invoke(main, ['worker-pool', '-u', self.redis_url, '-b', '-n', '3'])
         self.assert_normal_execution(result)
 
+    def test_worker_pool_multiple_queue_groups(self):
+        runner = CliRunner()
+        with patch('rq.cli.workers.WorkerPool') as worker_pool:
+            pool = worker_pool.return_value
+            pool.start.return_value = None
+
+            result = runner.invoke(
+                main,
+                [
+                    'worker-pool',
+                    '-u',
+                    self.redis_url,
+                    '--queue',
+                    'short,default:5',
+                    '--queue',
+                    'long,default:3',
+                ],
+            )
+
+        self.assert_normal_execution(result)
+        worker_pool.assert_called_once()
+        _, kwargs = worker_pool.call_args
+        self.assertEqual(kwargs['queue_groups'], [(['short', 'default'], 5), (['long', 'default'], 3)])
+
+    def test_worker_pool_multiple_queue_groups_use_default_num_workers(self):
+        runner = CliRunner()
+        with patch('rq.cli.workers.WorkerPool') as worker_pool:
+            pool = worker_pool.return_value
+            pool.start.return_value = None
+
+            result = runner.invoke(
+                main,
+                [
+                    'worker-pool',
+                    '-u',
+                    self.redis_url,
+                    '--num-workers',
+                    '4',
+                    '--queue',
+                    'short,default',
+                    '--queue',
+                    'long,default',
+                ],
+            )
+
+        self.assert_normal_execution(result)
+        _, kwargs = worker_pool.call_args
+        self.assertEqual(kwargs['queue_groups'], [(['short', 'default'], 4), (['long', 'default'], 4)])
+
     def test_serializer_and_queue_argument(self):
         """rq worker-pool foo bar -u <url> -b"""
         queue = Queue('foo', connection=self.connection, serializer=JSONSerializer)

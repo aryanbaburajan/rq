@@ -209,6 +209,7 @@ To run multiple workers in production, use process managers like `systemd`. RQ a
 
 ```console
 $ rq worker-pool -n 4
+$ rq worker-pool --queue short,default:5 --queue long,default:3
 ```
 
 More options are documented on [python-rq.org](https://python-rq.org/docs/workers/).

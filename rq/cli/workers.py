@@ -31,6 +31,36 @@ if TYPE_CHECKING:
     from rq.serializers import Serializer
 
 
+def parse_worker_pool_queue_spec(spec: str, default_num_workers: int) -> tuple[list[str], int]:
+    """Parse a worker-pool queue group spec.
+
+    Supported formats:
+    - "short,default"
+    - "short,default:5"
+    """
+    spec = spec.strip()
+    if not spec:
+        raise click.BadParameter('Queue spec cannot be empty.', param_hint='--queue')
+
+    queue_names_part = spec
+    num_workers = default_num_workers
+
+    if ':' in spec:
+        possible_queue_names, possible_num_workers = spec.rsplit(':', 1)
+        if possible_num_workers.isdigit():
+            queue_names_part = possible_queue_names
+            num_workers = int(possible_num_workers)
+
+    queue_names = [queue_name.strip() for queue_name in queue_names_part.split(',') if queue_name.strip()]
+    if not queue_names:
+        raise click.BadParameter(f'Invalid queue spec "{spec}".', param_hint='--queue')
+
+    if num_workers < 1:
+        raise click.BadParameter('Worker count must be greater than 0.', param_hint='--queue')
+
+    return queue_names, num_workers
+
+
 @main.command()
 @click.option('--burst', '-b', is_flag=True, help='Run in burst mode (quit after all work is done)')
 @click.option('--logging_level', type=str, default=None, help='Set logging level')
@@ -183,6 +213,12 @@ def worker(
 @click.option('--quiet', '-q', is_flag=True, help='Show less output')
 @click.option('--log-format', type=str, default=DEFAULT_LOGGING_FORMAT, help='Set the format of the logs')
 @click.option('--date-format', type=str, default=DEFAULT_LOGGING_DATE_FORMAT, help='Set the date format of the logs')
+@click.option(
+    '--queue',
+    'queue_specs',
+    multiple=True,
+    help='Queue group to run, optionally suffixed with :<num-workers> (e.g. "short,default:5")',
+)
 @click.argument('queues', nargs=-1)
 @click.option('--num-workers', '-n', type=int, default=1, help='Number of workers to start')
 @pass_cli_config
@@ -190,6 +226,7 @@ def worker_pool(
     cli_config,
     burst: bool,
     logging_level,
+    queue_specs,
     queues,
     serializer,
     verbose,
@@ -202,7 +239,11 @@ def worker_pool(
     """Starts a RQ worker pool"""
     settings = read_config_file(cli_config.config) if cli_config.config else {}
     # Worker specific default arguments
-    queue_names: list[str] = queues or settings.get('QUEUES', ['default'])
+    queue_names: list[str] = list(queues or settings.get('QUEUES', ['default']))
+    queue_groups = [parse_worker_pool_queue_spec(spec, num_workers) for spec in queue_specs]
+
+    if not queue_groups:
+        queue_groups = [(queue_names, num_workers)]
 
     setup_loghandlers_from_args(verbose, quiet, date_format, log_format)
 
@@ -221,6 +262,7 @@ def worker_pool(
         queue_names,
         connection=cli_config.connection,
         num_workers=num_workers,
+        queue_groups=queue_groups,
         serializer=serializer,
         worker_class=cli_config.worker_class,
         job_class=cli_config.job_class,
